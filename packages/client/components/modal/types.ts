@@ -1,4 +1,3 @@
-import { TrackReference } from "solid-livekit-components";
 import {
   API,
   Bot,
@@ -18,8 +17,9 @@ import {
   Session,
   File as StoatFile,
   User,
-  VideoEmbed,
-} from "stoat.js";
+  WebsiteEmbed,
+} from "@stoat/lib";
+import { TrackReference } from "solid-livekit-components";
 
 import type { SettingsConfigurations } from "@revolt/app";
 import { CategoryData } from "@revolt/app/menus/CategoryContextMenu";
@@ -116,6 +116,7 @@ export type Modals =
   | {
       type: "delete_bot";
       bot: Bot;
+      onDelete: () => void;
     }
   | {
       type: "delete_channel";
@@ -137,6 +138,7 @@ export type Modals =
   | {
       type: "delete_server";
       server: Server;
+      onDelete: () => void;
     }
   | {
       type: "delete_role";
@@ -161,15 +163,14 @@ export type Modals =
     }
   | {
       type: "error2";
-
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      error: any;
+      error: unknown;
     }
   | {
       type: "image_viewer";
       embed?: ImageEmbed;
-      gif?: VideoEmbed;
+      gif?: WebsiteEmbed;
       file?: StoatFile;
+      originalUrl?: string;
     }
   | {
       type: "join_server";
@@ -231,6 +232,11 @@ export type Modals =
   | {
       type: "server_info";
       server: Server;
+    }
+  | {
+      type: "transfer_ownership";
+      channel: Channel;
+      user: User;
     }
   | {
       type: "invite";
@@ -379,4 +385,17 @@ export type Modals =
       files: File[];
       resolve: (files: File[] | null) => void;
       maxSize: number | undefined;
+    }
+  | {
+      type: "swap_user";
+    }
+  | {
+      type: "quick_switch";
+    }
+  | {
+      type: "avatar_radius";
+    }
+  | {
+      type: "view_as_role";
+      server: Server;
     };

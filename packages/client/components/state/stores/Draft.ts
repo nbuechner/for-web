@@ -1,6 +1,6 @@
 import { Accessor, Setter, batch, createSignal } from "solid-js";
 
-import { API, Channel, Client, Message } from "stoat.js";
+import { API, Channel, Client, Message } from "@stoat/lib";
 import { ulid } from "ulid";
 
 import { insecureUniqueId } from "@revolt/common";
@@ -291,6 +291,9 @@ export class Draft extends AbstractStore<"draft", TypeDraft> {
 
     // Check if this is something we can even send
     if (!draft.content && !draft.files?.length) return;
+
+    //Don't send empty replies
+    if (draft.replies?.length === 0) delete draft.replies;
 
     // Add message to the outbox
     const idempotencyKey = ulid();

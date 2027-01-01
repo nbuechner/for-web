@@ -6,6 +6,7 @@ import {
   For,
   JSX,
   Match,
+  onCleanup,
   onMount,
   Show,
   Switch,
@@ -13,7 +14,7 @@ import {
 } from "solid-js";
 
 import { useLingui } from "@lingui/solid/macro";
-import { Message as MessageInterface } from "stoat.js";
+import { Message as MessageInterface } from "@stoat/lib";
 import { cva } from "styled-system/css";
 import { styled } from "styled-system/jsx";
 import { decodeTime } from "ulid";
@@ -23,12 +24,14 @@ import { isGif } from "@revolt/common/lib/gifs";
 import { useTime } from "@revolt/i18n";
 import { Markdown } from "@revolt/markdown";
 import { startsWithPackPUA } from "@revolt/markdown/emoji/UnicodeEmoji";
+import { useModals } from "@revolt/modal";
 import { useState } from "@revolt/state";
 import {
   Attachment,
   Avatar,
   CompositionMediaPicker,
   Embed,
+  messageAuthorColour,
   MessageContainer,
   MessageReply,
   Reactions,
@@ -115,6 +118,7 @@ export function Message(props: Props) {
   const state = useState();
   const { t } = useLingui();
   const client = useClient();
+  const { showError } = useModals();
 
   const [isHovering, setIsHovering] = createSignal(false);
   const [reactPicker, setReactPicker] = createSignal<MediaPickerProps>();
@@ -132,15 +136,22 @@ export function Message(props: Props) {
 
   /**
    * React with an emoji
-   * @param emoji Emoji
+   * @param emojiId Emoji
+   * @param track Whether to track this as a usage
    */
-  const react = (emoji: string) => props.message.react(emoji);
+  const react = (emojiId: string, track = true) => {
+    if (track) {
+      state.favourites.recordUse(emojiId);
+    }
+    return props.message.react(emojiId).catch(showError);
+  };
 
   /**
    * Remove emoji reaction
    * @param emoji Emoji
    */
-  const unreact = (emoji: string) => props.message.unreact(emoji);
+  const unreact = (emoji: string) =>
+    props.message.unreact(emoji).catch(showError);
 
   // Derive pronouns member takes precedence over author
   const pronouns = () =>
@@ -161,7 +172,11 @@ export function Message(props: Props) {
         ref={msgRef}
         onHover={setIsHovering}
         username={
-          <div use:floating={floatingUserMenusFromMessage(props.message)}>
+          <div
+            data-component="message"
+            data-part="author"
+            use:floating={floatingUserMenusFromMessage(props.message)}
+          >
             <Username
               username={
                 props.message.masquerade?.name ??
@@ -171,6 +186,7 @@ export function Message(props: Props) {
                 props.message.username
               }
               colour={props.message.roleColour!}
+              textClass={messageAuthorColour}
             />
           </div>
         }
@@ -210,6 +226,11 @@ export function Message(props: Props) {
         header={
           <For each={props.message.replyIds}>
             {(reply_id) => {
+              // Keep the replied-to message from being trimmed while
+              // this header is rendered
+              client().messageController.protect(reply_id);
+              onCleanup(() => client().messageController.unprotect(reply_id));
+
               /**
                * Signal the actual message
                */
@@ -237,6 +258,7 @@ export function Message(props: Props) {
             <Match when={props.message.iconRole}>
               <Tooltip content={props.message.iconRole!.name} placement="top">
                 <Avatar
+                  hookPart="role-icon"
                   size={16}
                   shape="rounded-square"
                   src={props.message.iconRole!.icon?.previewUrl}
@@ -287,7 +309,10 @@ export function Message(props: Props) {
                 content={t`Timed Out until ${props.message.member!.timeout!.toLocaleString()}`}
                 placement="top"
               >
-                <Symbol size={16} color="var(--md-sys-color-error)">
+                <Symbol
+                  size={16}
+                  color="var(--message-timeout-color, var(--md-sys-color-error))"
+                >
                   timer_off
                 </Symbol>
               </Tooltip>
@@ -368,6 +393,7 @@ export function Message(props: Props) {
                 : startsWithPackPUA(emoji)
                   ? emoji.slice(1)
                   : emoji,
+              false,
             )
           }
         >
@@ -400,7 +426,7 @@ export function Message(props: Props) {
             props.message.reactions as never as Map<string, Set<string>>
           }
           interactions={props.message.interactions}
-          userId={client().user!.id}
+          userId={client().user?.id}
           addReaction={react}
           removeReaction={unreact}
         />
@@ -414,7 +440,7 @@ export function Message(props: Props) {
  */
 const NewUser = styled("div", {
   base: {
-    fill: "var(--md-sys-color-primary)",
+    fill: "var(--message-new-user-color, var(--md-sys-color-primary))",
   },
 });
 

@@ -6,6 +6,7 @@ import { State } from "..";
 import { TypeAuth } from "./Auth";
 import { TypeDraft } from "./Draft";
 import { TypeExperiments } from "./Experiments";
+import { TypeFavourites } from "./Favourites";
 import { TypeKeybinds } from "./Keybinds";
 import { TypeLayout } from "./Layout";
 import { TypeLinkSafety } from "./LinkSafety";
@@ -38,6 +39,7 @@ export type UnsyncedStore = {
 };
 
 export type SyncedStore = {
+  favourites: TypeFavourites;
   notifications: TypeNotificationOptions;
   ordering: TypeOrdering;
   "release-notes": TypeReleaseNotes;
@@ -49,6 +51,7 @@ export type SyncedStore = {
  * store into the SyncedStore type above, add its string key value here.
  */
 export const SYNCED_KEYS: (keyof SyncedStore)[] = [
+  "favourites",
   "notifications",
   "ordering",
   "release-notes",
@@ -62,25 +65,28 @@ export abstract class AbstractStore<T extends keyof Store, D extends Store[T]> {
   /**
    * Marker used to determine whether this is a store
    */
-  private readonly _storeHint = true;
+  readonly _storeHint = true;
 
   /**
    * Reference to the current state
    */
-  protected readonly state: State;
+  protected readonly state;
 
   /**
    * This store's key
    */
-  private readonly key: T;
+  private readonly key;
+  readonly global;
 
   /**
    * Construct a new store
    * @param state Reference to current state
    * @param key This store's key
+   * @param global Use global data store
    */
-  constructor(state: State, key: T) {
+  constructor(state: State, key: T, global = false) {
     this.state = state;
+    this.global = global;
     this.key = key;
   }
 
@@ -96,10 +102,7 @@ export abstract class AbstractStore<T extends keyof Store, D extends Store[T]> {
    * Set some value in this store
    */
   protected set: SetStoreFunction<Store[T]> = (...args: unknown[]) => {
-    (this.state.set as unknown as (...args: unknown[]) => void)(
-      this.key,
-      ...args,
-    );
+    this.state.set(this.key, this.global, ...args);
   };
 
   /**
@@ -148,6 +151,6 @@ export abstract class AbstractSyncedStore<
    * Set the state to the data passed, cleaning it first.
    */
   setFromSync(data: Partial<D>) {
-    this.state.set(this.getKey(), this.clean(data));
+    this.state.set(this.getKey(), this.global, this.clean(data));
   }
 }

@@ -1,6 +1,7 @@
 import { createFormControl, createFormGroup } from "solid-forms";
 
 import { Trans, useLingui } from "@lingui/solid/macro";
+import { css } from "styled-system/css";
 
 import { useNavigate } from "@revolt/routing";
 import { Column, Dialog, DialogProps, Form2, Text } from "@revolt/ui";
@@ -60,8 +61,16 @@ export function CreateServerModal(
           <Text>
             <Trans>
               By creating this server, you agree to the{" "}
-              <a href="https://stoat.chat/aup" target="_blank" rel="noreferrer">
-                <Trans>Acceptable Use Policy</Trans>
+              <a
+                href="https://stoat.chat/legal/community-guidelines"
+                target="_blank"
+                rel="noreferrer"
+                class={css({
+                  color:
+                    "var(--markdown-link-color, var(--md-sys-color-primary))",
+                })}
+              >
+                <Trans>Community Guidelines</Trans>
               </a>
               .
             </Trans>

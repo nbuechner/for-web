@@ -10,36 +10,37 @@ import {
 } from "solid-js";
 
 import { useLingui } from "@lingui/solid/macro";
-import type { Channel, Server, ServerFlags } from "stoat.js";
+import type { Channel, Server, ServerFlags } from "@stoat/lib";
+import { css } from "styled-system/css";
 import { styled } from "styled-system/jsx";
 
-import { useDevice } from "@revolt/common";
+import { getChannelIcon, useDevice } from "@revolt/common";
 import { KeybindAction, createKeybind } from "@revolt/keybinds";
 import { TextWithEmoji } from "@revolt/markdown";
 import { useModals } from "@revolt/modal";
 import { useNavigate } from "@revolt/routing";
-import { useVoice } from "@revolt/rtc";
+import {
+  isDoubleClickJoinAvailable,
+  shouldJoinOnDoubleClick,
+  useVoice,
+} from "@revolt/rtc";
 import { useState } from "@revolt/state";
 import {
   Column,
   Draggable,
   Header,
+  HookScope,
   IconButton,
   MenuButton,
   OverflowingText,
   Row,
+  Symbol,
   Tooltip,
-  iconSize,
-  symbolSize,
   typography,
 } from "@revolt/ui";
 import { UnreadCallout } from "@revolt/ui/components/features/navigation/UnreadCallout";
 import { VoiceChannelPreview } from "@revolt/ui/components/features/voice/VoiceChannelPreview";
 import { createDragHandle } from "@revolt/ui/components/utils/Draggable";
-import { Symbol } from "@revolt/ui/components/utils/Symbol";
-
-import MdChevronRight from "@material-design-icons/svg/filled/chevron_right.svg?component-solid";
-import MdSettings from "@material-symbols/svg-400/outlined/settings-fill.svg?component-solid";
 
 import { SidebarBase } from "./common";
 import {
@@ -47,6 +48,7 @@ import {
   applyChannelOrdering,
   orderedCategories,
 } from "./ordering";
+import { ViewAsBanner } from "./ViewAsBanner";
 
 interface Props {
   /**
@@ -98,7 +100,7 @@ type OrderingEvent =
  */
 export const ServerSidebar = (props: Props) => {
   const navigate = useNavigate();
-  const { isMobile } = useDevice();
+  const { isMobile, hasCoarsePointer } = useDevice();
 
   // Users can manage certain parts of the server individually, regardless of their ManageServer Permission
   const canManageServer = () =>
@@ -166,7 +168,8 @@ export const ServerSidebar = (props: Props) => {
     }
   });
 
-  const noOrdering = () => !props.server.havePermission("ManageChannel");
+  const noOrdering = () =>
+    !props.server.havePermission("ManageChannel") || props.server.readOnly;
 
   const [list, setList] = createSignal<HTMLDivElement>();
 
@@ -219,91 +222,105 @@ export const ServerSidebar = (props: Props) => {
   }
 
   return (
-    <SidebarBase
-      class="channel_bar server"
-      use:floating={props.menuGenerator(props.server)}
-    >
-      <Switch
-        fallback={
-          <Header placement="secondary">
-            <ServerInfo
-              server={props.server}
-              canManageServer={canManageServer()}
-              openServerInfo={props.openServerInfo}
-              openServerSettings={props.openServerSettings}
-            />
-          </Header>
-        }
+    <HookScope value="channel-list">
+      <SidebarBase
+        class="channel_bar server"
+        data-variant="server"
+        use:floating={props.menuGenerator(props.server)}
       >
-        <Match when={props.server.banner}>
-          <Header
-            image
-            placement="secondary"
-            style={{
-              background: `url('${props.server.bannerURL}')`,
-            }}
+        <HookScope value="server-header">
+          <Switch
+            fallback={
+              <Header placement="secondary">
+                <ServerInfo
+                  server={props.server}
+                  canManageServer={canManageServer()}
+                  openServerInfo={props.openServerInfo}
+                  openServerSettings={props.openServerSettings}
+                />
+              </Header>
+            }
           >
-            <ServerInfo
-              server={props.server}
-              canManageServer={canManageServer()}
-              openServerInfo={props.openServerInfo}
-              openServerSettings={props.openServerSettings}
-            />
-          </Header>
-        </Match>
-      </Switch>
-      <ChannelList>
-        <UnreadCallout list={list} />
-        <div
-          ref={setList}
-          use:invisibleScrollable
-          style={{ height: "100%" }}
-          use:floating={props.menuGenerator(props.server)}
-        >
-          <Show
-            when={categories().find((category) => category.id === "default")}
+            <Match when={props.server.banner}>
+              <Header
+                image
+                placement="secondary"
+                style={{
+                  "background-image": `url('${props.server.bannerURL}')`,
+                }}
+              >
+                <ServerInfo
+                  server={props.server}
+                  canManageServer={canManageServer()}
+                  openServerInfo={props.openServerInfo}
+                  openServerSettings={props.openServerSettings}
+                />
+              </Header>
+            </Match>
+          </Switch>
+        </HookScope>
+        <ViewAsBanner server={props.server} />
+        <ChannelList>
+          <UnreadCallout list={list} />
+          <div
+            ref={setList}
+            // class must go through the directive, a class attribute would
+            // replace the scroll classes it adds
+            use:invisibleScrollable={{ class: fullHeight }}
+            use:floating={props.menuGenerator(props.server)}
           >
-            {(category) => (
-              <Category
-                server={props.server}
-                category={category()}
-                channelId={props.channelId}
-                menuGenerator={props.menuGenerator}
-                dragDisabled={() => true}
-                setDragDisabled={() => void 0}
-                noOrdering={noOrdering}
-                handleOrdering={handleOrdering}
-              />
-            )}
-          </Show>
-          <Draggable
-            dragHandles
-            dropIndicator
-            type="category"
-            //TODO - No channel ordering on mobile due to usability issue
-            //Consider adding a way to enable reordering with dragHandles in server settings
-            disabled={isMobile || noOrdering()}
-            items={categories().filter((category) => category.id !== "default")}
-            onChange={(ids) => handleOrdering({ type: "categories", ids })}
-          >
-            {(entry) => (
-              <Category
-                server={props.server}
-                category={entry.item}
-                channelId={props.channelId}
-                menuGenerator={props.menuGenerator}
-                dragDisabled={entry.dragDisabled}
-                setDragDisabled={entry.setDragDisabled}
-                noOrdering={noOrdering}
-                handleOrdering={handleOrdering}
-              />
-            )}
-          </Draggable>
-        </div>
-      </ChannelList>
-    </SidebarBase>
+            <Show
+              when={categories().find((category) => category.id === "default")}
+            >
+              {(category) => (
+                <Category
+                  server={props.server}
+                  category={category()}
+                  channelId={props.channelId}
+                  menuGenerator={props.menuGenerator}
+                  dragDisabled={() => true}
+                  setDragDisabled={() => void 0}
+                  noOrdering={noOrdering}
+                  handleOrdering={handleOrdering}
+                />
+              )}
+            </Show>
+            <Draggable
+              dragHandles
+              dropIndicator
+              type="category"
+              //TODO - No channel ordering on mobile due to usability issue
+              //Consider adding a way to enable reordering with dragHandles in server settings
+              disabled={isMobile || hasCoarsePointer || noOrdering()}
+              items={categories().filter(
+                (category) => category.id !== "default",
+              )}
+              onChange={(ids) => handleOrdering({ type: "categories", ids })}
+            >
+              {(entry) => (
+                <Category
+                  server={props.server}
+                  category={entry.item}
+                  channelId={props.channelId}
+                  menuGenerator={props.menuGenerator}
+                  dragDisabled={entry.dragDisabled}
+                  setDragDisabled={entry.setDragDisabled}
+                  noOrdering={noOrdering}
+                  handleOrdering={handleOrdering}
+                />
+              )}
+            </Draggable>
+          </div>
+        </ChannelList>
+      </SidebarBase>
+    </HookScope>
   );
 };
+
+/**
+ * Fill the channel list
+ */
+const fullHeight = css({ height: "100%" });
 
 const ChannelList = styled("div", {
   base: {
@@ -325,17 +342,26 @@ function ServerInfo(
   return (
     <Row align grow minWidth={0}>
       <ServerBadge flags={props.server.flags} />
-      <ServerName onClick={props.openServerInfo}>
+      <ServerName
+        data-component="server-header"
+        data-part="title"
+        onClick={props.openServerInfo}
+      >
         <TextWithEmoji content={props.server.name} />
       </ServerName>
       <Show when={props.canManageServer}>
         <IconButton
+          data-component="server-header"
+          data-part="action"
+          data-action="server-settings"
           size="xs"
           width="narrow"
           variant={props.server.banner ? "_header" : "standard"}
           onPress={props.openServerSettings}
         >
-          <MdSettings {...symbolSize(24)} />
+          <Symbol size={24} fill>
+            settings
+          </Symbol>
         </IconButton>
       </Show>
     </Row>
@@ -369,9 +395,17 @@ function ServerBadge(props: { flags: ServerFlags }) {
         placement="top"
       >
         {props.flags === 1 ? (
-          <BiSolidCheckCircle size={12} />
+          <BiSolidCheckCircle
+            size={12}
+            data-component="server-header"
+            data-part="badge"
+          />
         ) : (
-          <BiRegularCheckCircle size={12} />
+          <BiRegularCheckCircle
+            size={12}
+            data-component="server-header"
+            data-part="badge"
+          />
         )}
       </Tooltip>
     </Show>
@@ -395,7 +429,7 @@ function Category(
 ) {
   const state = useState();
   const isOpen = () => state.layout.getSectionState(props.category.id, true);
-  const { isMobile } = useDevice();
+  const { isMobile, hasCoarsePointer } = useDevice();
 
   const channels = createMemo(() =>
     props.category.channels.filter(
@@ -408,10 +442,22 @@ function Category(
   );
 
   return (
-    <CategorySection>
+    <CategorySection
+      data-component="channel-list"
+      data-part="category"
+      data-state={
+        props.category.id === "default"
+          ? undefined
+          : isOpen()
+            ? "open"
+            : "closed"
+      }
+    >
       <Show when={props.category.id !== "default"}>
         <div use:floating={props.menuGenerator(props.category as never)}>
           <CategoryBase
+            data-component="channel-list"
+            data-part="category-title"
             open={isOpen()}
             onClick={() => {
               state.layout.toggleSectionState(props.category.id, true);
@@ -419,7 +465,9 @@ function Category(
             {...createDragHandle(props.dragDisabled, props.setDragDisabled)}
           >
             {props.category.title}
-            <MdChevronRight {...iconSize(12)} />
+            <Symbol size={12} fill>
+              chevron_right
+            </Symbol>
           </CategoryBase>
         </div>
       </Show>
@@ -439,7 +487,9 @@ function Category(
         }}
         //TODO - No channel ordering on mobile due to usability issue
         //Consider adding a way to enable reordering with dragHandles in server settings
-        disabled={isMobile || props.noOrdering() || !isOpen()}
+        disabled={
+          isMobile || hasCoarsePointer || props.noOrdering() || !isOpen()
+        }
         minimumDropAreaHeight="42px"
       >
         {(entry) => (
@@ -461,7 +511,15 @@ const CategorySection = styled("div", {
     flexDirection: "column",
     paddingBlock: "var(--gap-sm)",
     borderRadius: "var(--borderRadius-sm)",
-    background: "var(--md-sys-color-surface-container-low)",
+    // the list behind already paints the surface, so themes only need to
+    // change --channel-list-background
+    background: "var(--channel-list-category-background, transparent)",
+
+    // the dragged copy is moved out of the list, so it needs its own surface
+    "&[data-dragged]": {
+      background:
+        "var(--channel-list-category-dragged-background, var(--md-sys-color-surface-container-low))",
+    },
 
     "&:first-child": {
       paddingTop: 0,
@@ -486,25 +544,27 @@ const CategoryBase = styled("div", {
     userSelect: "none",
     transition: "var(--transitions-fast) all",
 
-    "--color": "var(--md-sys-color-on-surface)",
+    "--color":
+      "var(--channel-list-category-foreground, var(--md-sys-color-on-surface))",
     color: "var(--color)",
     fill: "var(--color)",
 
     ...typography.raw({ class: "label", size: "small" }),
-    fontSize: "13px",
+    fontSize: "var(--channel-list-category-font-size, 13px)",
 
     "&:hover": {
-      "--color": "var(--md-sys-color-on-surface-variant)",
+      "--color":
+        "var(--channel-list-category-foreground-hover, var(--md-sys-color-on-surface-variant))",
     },
 
-    "& svg": {
+    "& .material-symbols-outlined": {
       transition: "var(--transitions-fast) transform",
     },
   },
   variants: {
     open: {
       true: {
-        "& svg": {
+        "& .material-symbols-outlined": {
           transform: "rotateZ(90deg)",
         },
       },
@@ -522,7 +582,7 @@ function Entry(
   const voice = useVoice();
   const { openModal } = useModals();
   const { t } = useLingui();
-  const { isMobile } = useDevice();
+  const { isMobile, hasCoarsePointer } = useDevice();
 
   const canEditChannel = createMemo(() =>
     (["ManageChannel", "ManagePermissions", "ManageWebhooks"] as const).some(
@@ -543,6 +603,21 @@ function Entry(
 
   const inCall = () => props.channel.id === voice.channel()?.id;
 
+  /**
+   * Join the voice channel on double click, if enabled in voice settings
+   */
+  const joinOnDoubleClick = () => {
+    const shouldJoin = shouldJoinOnDoubleClick({
+      available: isDoubleClickJoinAvailable({ isMobile, hasCoarsePointer }),
+      enabled: state.voice.joinOnDoubleClick,
+      isVoice: props.channel.isVoice,
+      inCall: inCall(),
+      canConnect: props.channel.havePermission("Connect"),
+    });
+
+    if (shouldJoin) voice.connect(props.channel);
+  };
+
   const attentionState = createMemo(() =>
     props.active
       ? "selected"
@@ -560,22 +635,32 @@ function Entry(
       <MenuButton
         href={`/server/${props.channel.serverId}/channel/${props.channel.id}`}
         use:floating={props.menuGenerator(props.channel)}
+        onDblClick={joinOnDoubleClick}
         size="normal"
+        data-kind="channel"
         data-unread={props.channel.unread ? "" : undefined}
+        // internal: read by UnreadCallout, not a stable selector hook
         data-mentions={props.channel.mentions?.size || undefined}
+        data-mentioned={!!props.channel.mentions?.size || undefined}
+        data-voice={props.channel.isVoice || undefined}
+        data-in-call={inCall() || undefined}
         alert={alertState()}
         attention={attentionState()}
         icon={
           <>
-            <Switch fallback={<Symbol>grid_3x3</Symbol>}>
-              <Match when={props.channel.isVoice}>
-                <Symbol
-                  color={inCall() ? "var(--md-sys-color-primary)" : undefined}
-                >
-                  headset_mic
-                </Symbol>
-              </Match>
-            </Switch>
+            <Symbol
+              data-component="channel-list"
+              data-part="item-icon"
+              color={
+                inCall()
+                  ? props.active
+                    ? "var(--channel-list-in-call-selected-color, var(--md-sys-color-on-primary-container))"
+                    : "var(--channel-list-in-call-color, var(--md-sys-color-primary))"
+                  : undefined
+              }
+            >
+              {getChannelIcon(props.channel)}
+            </Symbol>
             <Show when={props.channel.icon}>
               <ChannelIcon
                 src={props.channel.iconURL}
@@ -588,6 +673,9 @@ function Entry(
           <Show when={!isMobile}>
             <Show when={canInvite()}>
               <a
+                data-component="channel-list"
+                data-part="action"
+                data-action="create-invite"
                 use:floating={{
                   tooltip: { placement: "top", content: t`Create Invite` },
                 }}
@@ -606,6 +694,9 @@ function Entry(
             </Show>
             <Show when={canEditChannel()}>
               <a
+                data-component="channel-list"
+                data-part="action"
+                data-action="channel-settings"
                 use:floating={{
                   tooltip: { placement: "top", content: t`Edit Channel` },
                 }}

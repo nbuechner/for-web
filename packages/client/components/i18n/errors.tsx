@@ -1,35 +1,55 @@
-import { Trans, useLingui } from "@lingui/solid/macro";
 import { createMemo, Match, Switch } from "solid-js";
-import { API } from "stoat.js";
+
+import { Trans, useLingui } from "@lingui/solid/macro";
+import { API } from "@stoat/lib";
+
+import { AuthError } from "@revolt/state/stores/Auth";
+
+import { useDurationFormat } from "./durations";
 
 const RE_BREAK = /\s*\n\s*/g;
 
-function cleanError(
-  error: unknown,
-): { type?: never } | { message?: never } | string | undefined {
-  // Attempt to parse the incoming error as JSON if it is a string,
-  // as some errors (e.g on login) are sent to this function as a string,
-  // which then causes the error message to be unlocalised and unhelpful.
-  if (typeof error === "string") {
+/**
+ * Parse JSON API errors from raw strings or Error messages
+ */
+export function cleanError(error: unknown) {
+  const raw =
+    typeof error === "string"
+      ? error
+      : error instanceof Error
+        ? error.message
+        : undefined;
+
+  if (raw) {
     try {
-      return JSON.parse(error);
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        return parsed;
+      }
     } catch {
       // Ignore JSON parse errors
-      return error;
     }
   }
-
-  return error as { type?: never } | { message?: never } | undefined;
+  return error;
 }
+
+/** Any error we can translate */
+type KnownError =
+  | API.Error
+  | AuthError
+  | { type: "SocketError" }
+  | { type: "ViewingAsRole" };
 
 /**
  * Translate any error
  */
 export function useError() {
   const { t } = useLingui();
+  const duration = useDurationFormat();
 
   return (error: unknown, context?: string) => {
     error = cleanError(error);
+    console.error(error);
 
     // TODO: HTTP errors
 
@@ -55,12 +75,24 @@ export function useError() {
       }
     }
 
-    // handle Revolt API errors
+    // handle rate limit errors
     if (
-      (error as { type?: never } | undefined)?.type &&
-      typeof (error as { type: never }).type === "string"
+      error &&
+      typeof error === "object" &&
+      !("type" in error) &&
+      typeof (error as { retry_after?: unknown }).retry_after === "number"
     ) {
-      const err = error as API.Error;
+      const retryAfter = (error as { retry_after: number }).retry_after;
+      if (Number.isFinite(retryAfter) && retryAfter > 0) {
+        const time = duration({ seconds: Math.ceil(retryAfter / 1000) });
+        return t`You are being rate limited. Please try again in ${time}.`;
+      }
+      return t`You are being rate limited. Please try again later.`;
+    }
+
+    // handle Revolt API errors
+    if (typeof (error as { type: never })?.type === "string") {
+      const err = error as KnownError;
 
       switch (err.type) {
         case "AlreadyFriends":
@@ -120,7 +152,7 @@ export function useError() {
         case "InvalidCredentials":
           return t`Provided email or password is wrong.`;
         case "InvalidSession":
-          return t`Please log in again.`;
+          return t`Your session ended, possibly because you logged out on another device. Log in again to continue.`;
         case "InvalidUsername":
           return t`This username is not allowed.`;
         case "MissingPermission":
@@ -156,6 +188,21 @@ export function useError() {
           return t`This account is not activated! Please check your account's inbox and try again.`;
         case "TotpAlreadyEnabled":
           return t`Multi-factor authentication is already enabled for this account.`;
+        case "AuthError":
+          switch (err.name) {
+            case "save_fail":
+              return t`Encountered a problem while saving previous session.`;
+            case "dup_login":
+              return t`Whoops, you're already logged in as this user!`;
+            case "ses_not_found":
+              return t`User session not found. Try switching users or logging in again.`;
+            default:
+              return `AuthError: ${err.name}`;
+          }
+        case "SocketError":
+          return t`The web socket was unable to connect to the backend.`;
+        case "ViewingAsRole":
+          return t`You can't make changes while viewing as a role.`;
         case "ContactSupport":
           switch (err.locale) {
             case "discover.bot_removal_approved":
@@ -212,10 +259,7 @@ export function useError() {
     }
 
     // pass-through pre-localised errors with new Error({ message: <> })
-    if (
-      (error as { message?: never } | undefined)?.message &&
-      typeof (error as { message: never }).message === "string"
-    ) {
+    if (typeof (error as { message: never })?.message === "string") {
       const message = (error as { message: string }).message.trim();
       if (message) return message;
     } else if (typeof error === "string") {

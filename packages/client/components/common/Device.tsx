@@ -47,7 +47,19 @@ export class Device {
    * **Warning:** Don't use unless absolutely necessary.
    * Granular feature-detection is preferred when possible.
    */
-  readonly isIOSTouch = /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+  readonly isIOSTouch =
+    /iphone|ipad|ipod/i.test(window.navigator.userAgent) ||
+    // iPadOS reports itself as a Mac
+    (/macintosh/i.test(window.navigator.userAgent) &&
+      navigator.maxTouchPoints > 1);
+
+  /**
+   * Whether this device can play VP9 WebM.
+   * iOS says it can, but the video never actually moves, so it always gets MP4.
+   */
+  readonly canPlayVp9 =
+    !this.isIOSTouch &&
+    !!document.createElement("video").canPlayType('video/webm; codecs="vp9"');
 
   /**
    * Whether this device supports touch input.
@@ -56,6 +68,13 @@ export class Device {
     typeof window !== "undefined" &&
     ("ontouchstart" in window || navigator.maxTouchPoints > 0);
 
+  /** Whether this is a Mac, for key labels and default keybinds */
+  readonly isMac = navigator.platform.startsWith("Mac");
+
+  /** Whether the primary input is a touchscreen (includes tablets) */
+  readonly hasCoarsePointer =
+    typeof window !== "undefined" && matchMedia("(pointer: coarse)").matches;
+
   private pMedia;
   private tMedia;
   private setLayout;
@@ -63,13 +82,6 @@ export class Device {
 
   constructor() {
     this.isMobile = isMobileBrowser();
-
-    if (this.isIOSTouch) {
-      // Load a long press event library to replace context menus on IOS touch
-      //@ts-expect-error There are no types for this library.
-      import("long-press-event");
-      document.getElementsByTagName("body")[0].dataset.longPressDelay = "1000";
-    }
 
     const [lo, setLo] = createSignal<Layout>("desktop");
     this.layout = lo;

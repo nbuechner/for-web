@@ -5,8 +5,8 @@ import { useSmartParams } from "@revolt/routing";
 import { useState } from "@revolt/state";
 import { Slider, Symbol, Text } from "@revolt/ui";
 import { useNavigate } from "@solidjs/router";
+import type { Channel, Message, ServerMember, User } from "@stoat/lib";
 import { type JSX, Match, Show, Switch } from "solid-js";
-import type { Channel, Message, ServerMember, User } from "stoat.js";
 import { styled } from "styled-system/jsx";
 
 import {
@@ -233,6 +233,17 @@ export function UserContextMenu(props: {
   }
 
   /**
+   * Transfer group ownership
+   */
+  function transferGroup() {
+    openModal({
+      type: "transfer_ownership",
+      channel: props.channel!,
+      user: props.user,
+    });
+  }
+
+  /**
    * Whether the user can edit identity on this server
    */
   function canEditIdentity() {
@@ -253,7 +264,7 @@ export function UserContextMenu(props: {
   function canEditRoles() {
     return (
       props.member &&
-      (props.member?.server?.owner?.self ||
+      (props.member?.server?.hasOwnerPrivileges ||
         (props.member?.server?.havePermission("AssignRoles") &&
           props.member.inferiorTo(props.member.server.member!)))
     );
@@ -317,6 +328,17 @@ export function UserContextMenu(props: {
     );
   }
 
+  /**
+   * Whether the user can transfer ownership of the current group
+   */
+  function canTransferGroup() {
+    return (
+      props.channel?.type === "Group" &&
+      props.channel.owner?.self &&
+      !props.user.self
+    );
+  }
+
   return (
     <ContextMenu class="UserContextMenu">
       {/* Voice controls */}
@@ -343,7 +365,7 @@ export function UserContextMenu(props: {
           />
         </ContextMenuButton>
         <ContextMenuButton
-          symbol={
+          icon={
             <IconSlot>
               <Symbol size={16} fill={state.voice.getUserMuted(props.user.id)}>
                 mic_off
@@ -356,7 +378,7 @@ export function UserContextMenu(props: {
               !state.voice.getUserMuted(props.user.id),
             )
           }
-          actionSymbol={
+          actionIcon={
             <IconSlot>
               <Show
                 when={state.voice.getUserMuted(props.user.id)}
@@ -394,7 +416,7 @@ export function UserContextMenu(props: {
           />
         </ContextMenuButton>
         <ContextMenuButton
-          symbol={
+          icon={
             <IconSlot>
               <Symbol
                 size={16}
@@ -410,7 +432,7 @@ export function UserContextMenu(props: {
               !state.voice.getScreenShareMuted(props.user.id),
             )
           }
-          actionSymbol={
+          actionIcon={
             <IconSlot>
               <Show
                 when={state.voice.getScreenShareMuted(props.user.id)}
@@ -430,7 +452,7 @@ export function UserContextMenu(props: {
       {/* Quick actions: Profile, Message, Mention */}
       <Show when={!isProfileOpen()}>
         <ContextMenuButton
-          symbol={
+          icon={
             <IconSlot>
               <Symbol size={16}>account_circle</Symbol>
             </IconSlot>
@@ -442,7 +464,7 @@ export function UserContextMenu(props: {
       </Show>
       <Show when={props.user.relationship === "Friend" || props.user.bot}>
         <ContextMenuButton
-          symbol={
+          icon={
             <IconSlot>
               <Symbol size={16}>chat</Symbol>
             </IconSlot>
@@ -454,7 +476,7 @@ export function UserContextMenu(props: {
       </Show>
       <Show when={props.channel?.type === "TextChannel"}>
         <ContextMenuButton
-          symbol={
+          icon={
             <IconSlot>
               <Symbol size={16}>alternate_email</Symbol>
             </IconSlot>
@@ -469,7 +491,7 @@ export function UserContextMenu(props: {
       <Show when={props.channel?.type === "DirectMessage"}>
         <ContextMenuDivider />
         <ContextMenuButton
-          symbol={
+          icon={
             <IconSlot>
               <Symbol size={16}>close</Symbol>
             </IconSlot>
@@ -487,7 +509,7 @@ export function UserContextMenu(props: {
         <ContextMenuDivider />
         <Show when={canEditIdentity()}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>face</Symbol>
               </IconSlot>
@@ -503,7 +525,7 @@ export function UserContextMenu(props: {
         </Show>
         <Show when={canEditRoles()}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>assignment_ind</Symbol>
               </IconSlot>
@@ -528,7 +550,7 @@ export function UserContextMenu(props: {
         <ContextMenuDivider />
         <Show when={props.user.relationship === "None"}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>person_add_alt</Symbol>
               </IconSlot>
@@ -540,7 +562,7 @@ export function UserContextMenu(props: {
         </Show>
         <Show when={props.user.relationship === "Incoming"}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>person_add_alt</Symbol>
               </IconSlot>
@@ -550,7 +572,7 @@ export function UserContextMenu(props: {
             <Trans>Accept friend request</Trans>
           </ContextMenuButton>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>cancel</Symbol>
               </IconSlot>
@@ -563,7 +585,7 @@ export function UserContextMenu(props: {
         </Show>
         <Show when={props.user.relationship === "Outgoing"}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>cancel</Symbol>
               </IconSlot>
@@ -587,7 +609,7 @@ export function UserContextMenu(props: {
         <ContextMenuDivider />
         <Show when={canRemoveMemberFromGroup()}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>person_remove</Symbol>
               </IconSlot>
@@ -598,9 +620,22 @@ export function UserContextMenu(props: {
             <Trans>Remove Member</Trans>
           </ContextMenuButton>
         </Show>
+        <Show when={canTransferGroup()}>
+          <ContextMenuButton
+            icon={
+              <IconSlot>
+                <Symbol size={16}>person_add_alt</Symbol>
+              </IconSlot>
+            }
+            onClick={transferGroup}
+            destructive
+          >
+            <Trans>Transfer Ownership</Trans>
+          </ContextMenuButton>
+        </Show>
         <Show when={canTimeout() && !isInTimeout(props.member!)}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>timer</Symbol>
               </IconSlot>
@@ -613,7 +648,7 @@ export function UserContextMenu(props: {
         </Show>
         <Show when={canTimeout() && isInTimeout(props.member!)}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>timer_off</Symbol>
               </IconSlot>
@@ -626,7 +661,7 @@ export function UserContextMenu(props: {
         </Show>
         <Show when={canKick()}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>person_remove</Symbol>
               </IconSlot>
@@ -639,7 +674,7 @@ export function UserContextMenu(props: {
         </Show>
         <Show when={canBan()}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>do_not_disturb_on</Symbol>
               </IconSlot>
@@ -654,7 +689,7 @@ export function UserContextMenu(props: {
       <Show when={canBanNonMember()}>
         <ContextMenuDivider />
         <ContextMenuButton
-          symbol={
+          icon={
             <IconSlot>
               <Symbol size={16}>do_not_disturb_on</Symbol>
             </IconSlot>
@@ -671,7 +706,7 @@ export function UserContextMenu(props: {
         <ContextMenuDivider />
         <Show when={props.user.relationship === "Friend"}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>person_remove</Symbol>
               </IconSlot>
@@ -684,7 +719,7 @@ export function UserContextMenu(props: {
         </Show>
         <Show when={props.user.relationship !== "Blocked"}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>block</Symbol>
               </IconSlot>
@@ -697,7 +732,7 @@ export function UserContextMenu(props: {
         </Show>
         <Show when={props.user.relationship === "Blocked"}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>add_circle_outline</Symbol>
               </IconSlot>
@@ -709,7 +744,7 @@ export function UserContextMenu(props: {
         </Show>
         <Show when={!props.user.privileged}>
           <ContextMenuButton
-            symbol={
+            icon={
               <IconSlot>
                 <Symbol size={16}>report</Symbol>
               </IconSlot>
@@ -733,7 +768,7 @@ export function UserContextMenu(props: {
       </Show>
       <Show when={state.settings.getValue("advanced:admin_panel")}>
         <ContextMenuButton
-          symbol={
+          icon={
             <IconSlot>
               <Symbol size={16}>admin_panel_settings</Symbol>
             </IconSlot>
@@ -745,7 +780,7 @@ export function UserContextMenu(props: {
       </Show>
       <Show when={state.settings.getValue("advanced:copy_id")}>
         <ContextMenuButton
-          symbol={
+          icon={
             <IconSlot>
               <Symbol size={16}>badge</Symbol>
             </IconSlot>

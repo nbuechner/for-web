@@ -16,8 +16,8 @@ import {
   splitProps,
 } from "solid-js";
 
+import { Channel, Message as MessageInterface } from "@stoat/lib";
 import isEqual from "lodash.isequal";
-import { Channel, Message as MessageInterface } from "stoat.js";
 import { styled } from "styled-system/jsx";
 
 import { useClient, useClientLifecycle } from "@revolt/client";
@@ -87,7 +87,7 @@ interface Props {
    */
   jumpToBottomRef?: (fn: (nearby?: string) => void) => void;
 
-  atEnd?: Signal<boolean>;
+  atEndFor?: Signal<string>;
 }
 
 /**
@@ -103,7 +103,7 @@ export function Messages(props: Props) {
   /**
    * Loaded messages
    */
-  const [messages, setMessages] = createSignal<MessageInterface[]>([]);
+  const [messages, setMessagesRaw] = createSignal<MessageInterface[]>([]);
 
   /**
    * Whether we've reached the start of the conversation
@@ -114,7 +114,9 @@ export function Messages(props: Props) {
    * Whether we've reached the end of the conversation
    */
   // eslint-disable-next-line solid/reactivity
-  const [atEnd, setEnd] = props.atEnd ?? createSignal(true);
+  const [atEndFor, setAtEndFor] = props.atEndFor ?? createSignal("");
+
+  const isAtEnd = () => atEndFor() === props.channel.id;
 
   /**
    * The current direction of fetching
@@ -127,6 +129,19 @@ export function Messages(props: Props) {
    * Whether the current fetch has failed
    */
   const [failure, setFailure] = createSignal(false);
+
+  /**
+   * Whether the first render pass has settled
+   *
+   * The skeletons in ListView2 are watching for intersections. This flag
+   * prevents them from listening for the first render.
+   */
+  const [renderSettled, setRenderSettled] = createSignal(false);
+
+  // Immediately set render settled to true after first render
+  setTimeout(() => {
+    setRenderSettled(true);
+  });
 
   /**
    * Collect messages during fetches
@@ -147,11 +162,18 @@ export function Messages(props: Props) {
   const [listRef, setListRef] = createSignal<HTMLDivElement>();
 
   /**
+   * Whether we're allowed to read messages in this channel
+   */
+  const canReadHistory = createMemo(() =>
+    props.channel.havePermission("ReadMessageHistory"),
+  );
+
+  /**
    * Whether we can fetch
    * @returns Boolean
    */
   function canFetch() {
-    return !fetching() || failure();
+    return canReadHistory() && (!fetching() || failure());
   }
 
   /**
@@ -170,22 +192,79 @@ export function Messages(props: Props) {
    * @returns Function to check if we have been pre-empted
    */
   function newPreempted() {
+    const channel = props.channel;
     let preempted = false;
     preemptFetch = () => {
       preempted = true;
     };
 
-    return () => preempted;
+    return () => preempted || channel !== props.channel;
+  }
+
+  /**
+   * Update messages, capping the list at DISPLAY_LIMIT
+   *
+   * By default the oldest messages are dropped. Pass trimFromStart to drop the
+   * newest instead.
+   * @param next New message list, or an updater receiving the previous list
+   * @param trimFromStart Drop from the start (newest) instead of the end (oldest)
+   * @returns Whether the list was trimmed to the display limit
+   */
+  function setMessages(
+    next:
+      | MessageInterface[]
+      | ((prev: MessageInterface[]) => MessageInterface[]),
+    trimFromStart = false,
+  ) {
+    let trimmed = false;
+    setMessagesRaw((prev) => {
+      const nextMessages = typeof next === "function" ? next(prev) : next;
+      if (nextMessages.length <= DISPLAY_LIMIT) return nextMessages;
+      trimmed = true;
+      return trimFromStart
+        ? nextMessages.slice(nextMessages.length - DISPLAY_LIMIT)
+        : nextMessages.slice(0, DISPLAY_LIMIT);
+    });
+
+    // Dropping from the end removes the oldest rows, so the view no
+    // longer shows the start of the conversation
+    if (trimmed && !trimFromStart) setStart(false);
+
+    return trimmed;
   }
 
   /**
    * Safely update messages by applying consistency checks
    * @param messagesArr Array of message arrays
+   * @param trimFromStart Drop from the start (newest) instead of the end (oldest)
+   * @returns Whether the list was trimmed to the display limit
    */
-  function setMessagesSafely(...messagesArr: MessageInterface[][]) {
-    setMessages(
+  function setMessagesSafely(
+    messagesArr: MessageInterface[][],
+    trimFromStart = false,
+  ) {
+    return setMessages(
       messagesArr.flat().toSorted((a, b) => b.id.localeCompare(a.id)),
+      trimFromStart,
     );
+  }
+
+  /**
+   * Execute a trim in the message controller around the middle of the current
+   * view.
+   *
+   * Must be called after the view list has been updated.
+   */
+  function trimMessages(channelId: string = props.channel.id) {
+    const current = messages();
+    if (!current.length) return;
+    const controller = client().messageController;
+    if (atEndFor() === channelId) {
+      // Newest-keep already covers the view; drop the focus window
+      controller.clearFocus(channelId);
+    } else {
+      controller.trim(channelId, current[Math.floor(current.length / 2)].id);
+    }
   }
 
   /**
@@ -210,6 +289,7 @@ export function Messages(props: Props) {
   async function caseInitialLoad(nearby?: string) {
     // Pre-empt any fetches
     preempt();
+
     setFetching("initial");
 
     // Handle incoming pre-emptions
@@ -221,44 +301,56 @@ export function Messages(props: Props) {
 
     // Set the initial position
     setStart(false);
-    setEnd(true);
+    // Assume that nearby = not at end as most linked messages will be in the past
+    setAtEndFor(nearby ? "" : props.channel.id);
 
     // Start collecting messages
-    collectedMessages = [];
+    const collected: MessageInterface[] = [];
+    collectedMessages = collected;
 
     try {
       // Fetch messages for channel
       let messages;
 
       const existingState = cache!.unmanage(props.channel);
+
+      if (!canReadHistory()) {
+        collectedMessages = undefined;
+        batch(() => {
+          setStart(true);
+          setAtEndFor(props.channel.id);
+          setFetching();
+        });
+        return;
+      }
+
       const useExistingState = existingState && !nearby;
 
       if (useExistingState) {
         messages = existingState.messages;
       } else {
         messages = await props.channel
-          .fetchMessagesWithUsers({
-            limit: INITIAL_FETCH_LIMIT,
-            nearby,
-          })
+          .fetchMessagesWithUsers({ limit: INITIAL_FETCH_LIMIT, nearby })
           .then(({ messages }) => messages);
       }
 
       // Cancel if we've been pre-empted
       if (preempted()) {
-        collectedMessages = undefined;
+        if (collectedMessages === collected) collectedMessages = undefined;
         return;
       }
 
       // Assume we are not at the end if we jumped to a message
       // NB. we set this late to not display the "jump to bottom" bar
       if (typeof nearby === "string") {
-        setEnd(
+        setAtEndFor(
           // If the messages fetched include the latest message,
           // then we are at the end and mark the channel as such.
           messages.findIndex(
             (msg) => msg.id === props.channel.lastMessageId,
-          ) !== -1,
+          ) !== -1
+            ? props.channel.id
+            : "",
         );
       }
       // Check if we're at the start of the conversation otherwise
@@ -268,16 +360,16 @@ export function Messages(props: Props) {
       // Apply existing state if present
       else if (existingState) {
         setStart(existingState.atStart);
-        setEnd(existingState.atEnd);
+        setAtEndFor(existingState.atEnd ? props.channel.id : "");
       }
 
       // Merge list with any new ones that have come in if we are at the end
-      if (atEnd()) {
-        const knownIds = new Set(collectedMessages!.map((x) => x.id));
-        setMessagesSafely(
-          collectedMessages!,
+      if (isAtEnd()) {
+        const knownIds = new Set(collected.map((x) => x.id));
+        setMessagesSafely([
+          collected,
           messages.filter((x) => !knownIds.has(x.id)),
-        );
+        ]);
       }
       // Otherwise just replace the whole list
       else {
@@ -285,7 +377,9 @@ export function Messages(props: Props) {
       }
 
       // Stop collecting messages
-      collectedMessages = undefined;
+      if (collectedMessages === collected) collectedMessages = undefined;
+
+      trimMessages();
 
       // Mark as fetching has ended
       setFetching();
@@ -300,7 +394,7 @@ export function Messages(props: Props) {
         );
       }
       // Or... reset scroll to the end
-      else if (atEnd()) {
+      else if (isAtEnd()) {
         setTimeout(() =>
           findScrollContainer(listRef())?.scrollTo({
             top: 9999999,
@@ -309,6 +403,8 @@ export function Messages(props: Props) {
         );
       }
     } catch {
+      if (preempted()) return;
+
       // Keep track of any failures (and allow retry / other actions)
       setFailure(true);
       setFetching();
@@ -324,11 +420,28 @@ export function Messages(props: Props) {
     // - Must not already be fetching (or otherwise the fetch must have failed)
     if (atStart() || !canFetch()) return;
 
+    // In-case initial load failed and left us with an empty message list
+    if (messages().length === 0) {
+      caseInitialLoad(props.highlightedMessageId());
+      return;
+    }
+
     // Indicate we are fetching upwards
     setFetching("upwards");
 
     // Handle incoming pre-emptions
     const preempted = newPreempted();
+
+    // Protect the currently displayed rows until the commit
+    const displayedIds = messages().map((message) => message.id);
+    for (const id of displayedIds) {
+      client().messageController.protect(id);
+    }
+    const releaseDisplayed = () => {
+      for (const id of displayedIds) {
+        client().messageController.unprotect(id);
+      }
+    };
 
     try {
       // Fetch messages for channel
@@ -339,7 +452,10 @@ export function Messages(props: Props) {
       });
 
       // Cancel if we've been pre-empted
-      if (preempted()) return;
+      if (preempted()) {
+        releaseDisplayed();
+        return;
+      }
 
       // If it's less than we expected, we are at the start
       if (result.messages.length < FETCH_LIMIT) {
@@ -348,36 +464,50 @@ export function Messages(props: Props) {
 
       // Prepend messages if we received any
       if (result.messages.length) {
-        // Calculate how much we need to cut off the other end
-        const tooManyBy = Math.max(
-          0,
-          result.messages.length + messages().length - DISPLAY_LIMIT,
-        );
-
-        // If it's at least one element, we are no longer at the end
-        if (tooManyBy > 0) {
-          setEnd(false);
+        // Keep the fetched page from being trimmed before it is displayed;
+        // commitToDOM may be deferred until scrolling settles
+        const pendingIds = result.messages.map((message) => message.id);
+        for (const id of pendingIds) {
+          client().messageController.protect(id);
         }
 
         const msgs = messages();
         return {
           scrollAnchorId: msgs[msgs.length - 1].id,
           commitToDOM() {
-            setMessagesSafely(messages(), result.messages);
-
-            if (tooManyBy) {
-              setMessages((prev) => {
-                return prev.slice(tooManyBy);
-              });
+            // The list may hold off committing until scrolling settles
+            if (preempted()) {
+              for (const id of pendingIds) {
+                client().messageController.unprotect(id);
+              }
+              releaseDisplayed();
+              return;
             }
+
+            // Trimming drops the newest messages, so we are no longer at the end
+            if (setMessagesSafely([messages(), result.messages], true)) {
+              setAtEndFor("");
+            }
+
+            trimMessages();
+
+            for (const id of pendingIds) {
+              client().messageController.unprotect(id);
+            }
+
+            releaseDisplayed();
 
             setFetching();
           },
         };
       } else {
+        releaseDisplayed();
         setFetching();
       }
     } catch {
+      releaseDisplayed();
+      if (preempted()) return;
+
       // Keep track of any failures (and allow retry / other actions)
       setFailure(true);
       setFetching();
@@ -391,7 +521,13 @@ export function Messages(props: Props) {
     // Pre-conditions:
     // - Must not already be at the end
     // - Must not already be fetching (or otherwise the fetch must have failed)
-    if (atEnd() || !canFetch()) return;
+    if (isAtEnd() || !canFetch()) return;
+
+    // In-case initial load failed and left us with an empty message list
+    if (messages().length === 0) {
+      caseInitialLoad(props.highlightedMessageId());
+      return;
+    }
 
     // Indicate we are fetching downwards
     setFetching("downwards");
@@ -412,31 +548,35 @@ export function Messages(props: Props) {
 
       // If it's less than we expected, we are at the end
       if (result.messages.length < FETCH_LIMIT) {
-        setEnd(true);
+        setAtEndFor(props.channel.id);
       }
 
       // If we received any messages at all, append them to the bottom
       if (result.messages.length) {
-        // Calculate how much we need to cut off the other end
-        const tooManyBy = Math.max(
-          0,
-          result.messages.length + messages().length - DISPLAY_LIMIT,
-        );
-
-        // If it's at least one element, we are no longer at the start
-        if (tooManyBy > 0) {
-          setStart(false);
+        // Keep the fetched page from being trimmed before it is displayed;
+        // commitToDOM may be deferred until scrolling settles
+        const pendingIds = result.messages.map((message) => message.id);
+        for (const id of pendingIds) {
+          client().messageController.protect(id);
         }
 
         return {
           scrollAnchorId: messages()[0].id,
           commitToDOM() {
-            setMessages(() => {
-              return [...result.messages.reverse(), ...messages()];
-            });
+            // The list may hold off committing until scrolling settles
+            if (preempted()) {
+              for (const id of pendingIds) {
+                client().messageController.unprotect(id);
+              }
+              return;
+            }
 
-            if (tooManyBy) {
-              setMessages((prev) => prev.slice(0, -tooManyBy));
+            setMessages([...result.messages.reverse(), ...messages()]);
+
+            trimMessages();
+
+            for (const id of pendingIds) {
+              client().messageController.unprotect(id);
             }
 
             setFetching();
@@ -447,6 +587,8 @@ export function Messages(props: Props) {
         setFetching();
       }
     } catch {
+      if (preempted()) return;
+
       // Keep track of any failures (and allow retry / other actions)
       setFailure(true);
       setFetching();
@@ -457,12 +599,14 @@ export function Messages(props: Props) {
    * Jump to the present messages
    */
   async function caseJumpToBottom() {
+    if (!canReadHistory()) return;
+
     // Scroll to the bottom if we're already at the end
-    if (atEnd()) {
-      listRef()!.scrollIntoView({
-        behavior: "smooth",
-        block: "end",
-      });
+    // Scroll the list itself, scrollIntoView drags the page up on iOS
+    if (isAtEnd()) {
+      // The list is reversed, so 0 is the bottom
+      const el = findScrollContainer(listRef());
+      el?.scrollTo({ top: 0, behavior: "smooth" });
     }
     // Otherwise fetch present messages
     else {
@@ -474,7 +618,8 @@ export function Messages(props: Props) {
       const preempted = newPreempted();
 
       // Start collecting messages
-      collectedMessages = [];
+      const collected: MessageInterface[] = [];
+      collectedMessages = collected;
 
       try {
         // Fetch messages for channel
@@ -484,7 +629,7 @@ export function Messages(props: Props) {
 
         // Cancel if we've been pre-empted
         if (preempted()) {
-          collectedMessages = undefined;
+          if (collectedMessages === collected) collectedMessages = undefined;
           return;
         }
 
@@ -498,36 +643,36 @@ export function Messages(props: Props) {
         }
 
         // Indicate we are at the end now
-        setEnd(true);
+        setAtEndFor(props.channel.id);
 
         // Merge list with any new ones that have come in
-        const knownIds = new Set(collectedMessages!.map((x) => x.id));
-        setMessagesSafely(
-          collectedMessages!,
+        const knownIds = new Set(collected.map((x) => x.id));
+        setMessagesSafely([
+          collected,
           messages.filter((x) => !knownIds.has(x.id)),
-        );
+        ]);
 
         // Stop collecting messages
-        collectedMessages = undefined;
+        if (collectedMessages === collected) collectedMessages = undefined;
+
+        trimMessages();
 
         // Animate scroll to bottom
         setTimeout(() => {
-          listRef()!.scrollIntoView({
-            behavior: "instant",
-            block: "start",
-          });
+          const el = findScrollContainer(listRef());
+          // The list is reversed, so 0 is the bottom and the top is negative
+          el?.scrollTo({ top: -el.scrollHeight, behavior: "instant" });
 
           setTimeout(() => {
-            listRef()!.scrollIntoView({
-              behavior: "smooth",
-              block: "end",
-            });
+            el?.scrollTo({ top: 0, behavior: "smooth" });
 
             // Mark as fetching has ended
             setFetching();
           });
         });
       } catch {
+        if (preempted()) return;
+
         // Keep track of any failures (and allow retry / other actions)
         setFailure(true);
         setFetching();
@@ -540,17 +685,39 @@ export function Messages(props: Props) {
    * @param messageId Message Id
    */
   async function caseJumpToMessage(messageId: string) {
+    if (!canReadHistory()) return;
+
     /**
      * Scroll to the nearest message (to the id) in history
      */
     const scrollToNearestMessage = () => {
-      const index = messagesWithTail().findIndex(
-        (entry) => entry.t === 0 && entry.message.id === messageId,
-      ); // use localeCompare
+      const entries = messagesWithTail();
 
-      listRef()!.children[index + (atStart() ? 1 : 0)].scrollIntoView({
+      // ULIDs sort by time, so take the first message at or after the id
+      let index = entries.findIndex(
+        (entry) =>
+          entry.t === 0 && entry.message.id.localeCompare(messageId) >= 0,
+      );
+
+      // Everything is older than the id, so fall back to the newest message
+      if (index === -1) {
+        index = entries.findLastIndex((entry) => entry.t === 0);
+      }
+
+      if (index === -1) return;
+
+      const target = listRef()!.children[index + (atStart() ? 1 : 0)];
+      const el = findScrollContainer(listRef());
+      if (!target || !el) return;
+
+      const offset =
+        target.getBoundingClientRect().top -
+        el.getBoundingClientRect().top +
+        el.scrollTop;
+
+      el.scrollTo({
+        top: offset - el.clientHeight / 2 + target.clientHeight / 2,
         behavior: "smooth",
-        block: "center",
       });
     };
 
@@ -579,10 +746,12 @@ export function Messages(props: Props) {
       // Assume we are somewhere in history
       // NB. we could be clever here, but best not to be
       setStart(false);
-      setEnd(false);
+      setAtEndFor("");
 
       // Replace the messages
-      setMessagesSafely(messages);
+      setMessagesSafely([messages]);
+
+      trimMessages();
 
       setTimeout(() => {
         // Scroll to the message
@@ -594,6 +763,8 @@ export function Messages(props: Props) {
         }, 300 /* probably long enough for scroll to finish */);
       });
     } catch {
+      if (preempted()) return;
+
       // Keep track of any failures (and allow retry / other actions)
       setFailure(true);
       setFetching();
@@ -616,11 +787,15 @@ export function Messages(props: Props) {
 
         // move state into cache when navigating away
         onCleanup(() => {
-          if (fetching() !== "initial") {
+          const wasInitial = fetching() === "initial";
+          preempt();
+
+          if (!wasInitial && channel.havePermission("ReadMessageHistory")) {
+            trimMessages(channel.id);
             cache!.manage(channel, {
               messages: messages(),
               atStart: atStart(),
-              atEnd: atEnd(),
+              atEnd: atEndFor() === channel.id, // Deliberately not isAtEnd as we want the cleanup channel, not the props channel
               scrollTop: findScrollContainer(listRef())?.scrollTop,
             });
           }
@@ -645,6 +820,50 @@ export function Messages(props: Props) {
   );
 
   /**
+   * Protect the highlighted message from trimming while it is highlighted
+   */
+  createEffect(
+    on(
+      () => props.highlightedMessageId(),
+      (messageId) => {
+        if (!messageId) return;
+        const controller = client().messageController;
+        controller.protect(messageId);
+        onCleanup(() => controller.unprotect(messageId));
+      },
+    ),
+  );
+
+  /**
+   * Protect the message being edited from trimming while it is edited
+   */
+  createEffect(
+    on(
+      () => state.draft.editingMessageId,
+      (editingId) => {
+        if (typeof editingId !== "string") return;
+        const controller = client().messageController;
+        controller.protect(editingId);
+        onCleanup(() => controller.unprotect(editingId));
+      },
+    ),
+  );
+
+  /*
+   * Recover when permissions change
+   */
+  createEffect(
+    on(
+      canReadHistory,
+      (allowed) => {
+        if (allowed) caseInitialLoad(props.highlightedMessageId());
+        else preempt();
+      },
+      { defer: true },
+    ),
+  );
+
+  /**
    * Handle incoming messages
    * @param message Message object
    */
@@ -654,8 +873,14 @@ export function Messages(props: Props) {
         collectedMessages.push(message);
         return;
       }
-      if (atEnd()) {
-        setMessages([message, ...messages()]);
+      if (isAtEnd()) {
+        if (fetching() === "upwards") {
+          // Keep the oldest rows until the pending upward fetch commits
+          setMessagesRaw([message, ...messages()]);
+        } else {
+          setMessages([message, ...messages()]);
+        }
+        trimMessages();
       }
     }
   }
@@ -690,15 +915,16 @@ export function Messages(props: Props) {
   }
 
   // Add listener for messages
+  let c: ReturnType<typeof client> | undefined;
   onMount(() => {
-    const c = client();
+    c = client();
     c.addListener("messageCreate", onMessage);
     c.addListener("messageDelete", onMessageDelete);
     c.addListener("messageDeleteBulk", onMessageDeleteBulk);
   });
 
   onCleanup(() => {
-    const c = client();
+    if (!c) return;
     c.removeListener("messageCreate", onMessage);
     c.removeListener("messageDeleteBulk", onMessageDeleteBulk);
     c.removeListener("messageDelete", onMessageDelete);
@@ -711,7 +937,8 @@ export function Messages(props: Props) {
       (state) => {
         if (
           state === State.Connected &&
-          atEnd() &&
+          isAtEnd() &&
+          canReadHistory() &&
           !props.highlightedMessageId()
         ) {
           caseInitialLoad();
@@ -781,9 +1008,12 @@ export function Messages(props: Props) {
           next.systemMessage ||
           // replies present on current message
           message.replyIds?.length ||
-          // next message in history has already been read
-          // so there will be a message divider present
-          (next.id.localeCompare(lastReadId) === -1 && !insertedUnreadDivider)
+          // this message is the oldest unread one: the unread divider is
+          // rendered between it and the (read) message above, so it must
+          // not tail-attach to it
+          (next.id.localeCompare(lastReadId) <= 0 &&
+            message.id.localeCompare(lastReadId) > 0 &&
+            !insertedUnreadDivider)
         ) {
           tail = false;
         }
@@ -792,10 +1022,7 @@ export function Messages(props: Props) {
       }
 
       // Try to add the unread divider
-      if (
-        !insertedUnreadDivider &&
-        message.id.localeCompare(lastReadId) === -1
-      ) {
+      if (!insertedUnreadDivider && message.id.localeCompare(lastReadId) <= 0) {
         insertedUnreadDivider = true;
 
         messagesWithTail.push(
@@ -824,10 +1051,11 @@ export function Messages(props: Props) {
 
       // Add date to list, retrieve if it exists in the cache
       if (date) {
+        const dateKey = dayjs(date).format("LL");
         messagesWithTail.push(
-          objectCache.get(date) ?? {
+          objectCache.get(dateKey) ?? {
             t: 1,
-            date: dayjs(date).format("LL"),
+            date: dateKey,
           },
         );
       }
@@ -923,8 +1151,10 @@ export function Messages(props: Props) {
         fetchTop={caseFetchUpwards}
         fetchBottom={caseFetchDownwards}
         atStart={atStart}
-        atEnd={atEnd}
-        permitFetching={() => typeof fetching() !== "string"}
+        atEnd={isAtEnd}
+        permitFetching={() =>
+          canReadHistory() && typeof fetching() !== "string" && renderSettled()
+        }
       >
         <Deferred>
           <div ref={setListRef}>
@@ -946,7 +1176,7 @@ export function Messages(props: Props) {
               )}
             </For>
             {/* TODO: show (loading icon) OR (load more) */}
-            <Show when={atEnd()}>
+            <Show when={isAtEnd()}>
               {props.pendingMessages?.({
                 tail: pendingMessageIsTrailing(),
                 ids: sentMessageIdempotency(),
@@ -958,7 +1188,7 @@ export function Messages(props: Props) {
       </ListView2>
       <AnchorToEnd>
         <div>
-          <Show when={!atEnd()}>
+          <Show when={!isAtEnd()}>
             <JumpToBottom onClick={jumpToBottom} />
           </Show>
           <CompositionInfo

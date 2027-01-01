@@ -1,15 +1,21 @@
 import { useLingui } from "@lingui/solid/macro";
 
-import { Client } from "stoat.js";
+import { Client } from "@stoat/lib";
 
 import { useModals } from "@revolt/modal";
 import { useState } from "@revolt/state";
 import { useSnackbar } from "@revolt/ui";
 
 import { IS_DEV, useClient } from ".";
+import pushWorker from "/src/pushWorker?worker&url";
+
+const pwDir = pushWorker.slice(0, pushWorker.lastIndexOf("/") + 1);
+//Scope goes in the path, Safari drops the query from saved registrations
+const pushScope = (userId: string) => `${pwDir}@${userId}/`;
+const legacyScope = (userId: string) => `${pwDir}?@${userId}`;
 
 export function useNotifications() {
-  const { settings } = useState();
+  const { settings, auth } = useState();
   const { t } = useLingui();
   const getClient = useClient();
   const snackbar = useSnackbar();
@@ -27,7 +33,7 @@ export function useNotifications() {
     await killServiceWorkerSubscription(getClient());
   };
 
-  const notificationStateMismatch = (): boolean => {
+  const notificationStateMismatch = () => {
     const areNotificationsAllowed =
       settings.desktopNotificationsState === "allowed" ||
       settings.pushNotificationsState === "allowed";
@@ -73,6 +79,35 @@ export function useNotifications() {
       } else {
         await enablePushSubscription();
       }
+    } else if (
+      settings.pushNotificationsState === "allowed" &&
+      !(await getPushWorker(getClient()))
+    ) {
+      // Push is on but the worker is gone, so quietly subscribe again
+      await enablePushSubscription(true);
+    }
+
+    //Unproductive workers will not be tolerated in Soviet Russia
+    //Also catches old ?@ workers. Safari can't always remove those, so only log real removals
+    const workers = await navigator.serviceWorker.getRegistrations();
+    const paths = workers.map((w) => {
+      const wUrl = new URL(w.scope);
+      return wUrl.pathname + wUrl.search;
+    });
+    const keep = auth.getSessions().flatMap((s) => {
+      const scope = pushScope(s.userId);
+      //Other saved accounts keep their old worker until they've moved over
+      return paths.includes(scope) ? [scope] : [scope, legacyScope(s.userId)];
+    });
+    for (const [i, worker] of workers.entries()) {
+      const path = paths[i];
+      if (
+        path.startsWith(pwDir) &&
+        !keep.includes(path) &&
+        (await worker.unregister())
+      ) {
+        console.warn(`[push] Unregistered dead worker at ${path}`);
+      }
     }
   };
 
@@ -88,7 +123,7 @@ export function useNotifications() {
     }
   };
 
-  const enablePushSubscription = async () => {
+  const enablePushSubscription = async (repair = false) => {
     settings.pushNotificationsState = "allowed";
     try {
       await setUpServiceWorkerSubscription(getClient());
@@ -97,7 +132,8 @@ export function useNotifications() {
       snackbar.show({
         message: t`Failed to enable push notifications. Please try again later.`,
       });
-      settings.pushNotificationsState = "default";
+      //Leave it on after a failed repair so the next launch tries again
+      if (!repair) settings.pushNotificationsState = "default";
     }
   };
 
@@ -132,20 +168,31 @@ async function setUpServiceWorkerSubscription(client: Client) {
     return;
   }
 
-  if (!client.configured() || !client.configuration) {
+  if (!client.ready() || !client.user) {
     throw "Client not configured";
   }
 
-  const registration = await navigator.serviceWorker.getRegistration(
-    import.meta.env.BASE_URL ?? undefined,
-  );
-  if (!registration) {
-    throw "Failed to get service worker";
+  const worker = await navigator.serviceWorker.register(pushWorker, {
+    scope: pushScope(client.user.id),
+    type: "module",
+  });
+
+  if (!worker) {
+    throw "Failed to add push worker";
   }
 
+  if (!worker.active)
+    await new Promise<void>((res, rej) => {
+      const sw = (worker.installing || worker.waiting)!;
+      sw.addEventListener("statechange", () => {
+        if (sw.state === "activated") res();
+        if (sw.state === "redundant") rej("Failed to activate push worker");
+      });
+    });
+
   const subscription =
-    (await registration.pushManager.getSubscription()) ||
-    (await registration.pushManager.subscribe({
+    (await worker.pushManager.getSubscription()) ||
+    (await worker.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: client.configuration!.vapid,
     }));
@@ -166,6 +213,17 @@ function arrayBufferToBase64URL(buffer: ArrayBuffer): string {
   return intArray.toBase64({ alphabet: "base64url" });
 }
 
+async function getPushWorker(client: Client, legacy = false) {
+  const scope =
+    client.user && (legacy ? legacyScope : pushScope)(client.user.id);
+  if (!scope) return;
+  const worker = await navigator.serviceWorker.getRegistration(scope);
+  if (!worker) return;
+  const wUrl = new URL(worker.scope);
+  //Check if scope *actually* matches, because root worker may be returned
+  if (wUrl.pathname + wUrl.search === scope) return worker;
+}
+
 /** Exported for the client controller. Don't use this unless you have to. */
 export async function killServiceWorkerSubscription(
   client: Client,
@@ -176,12 +234,14 @@ export async function killServiceWorkerSubscription(
     return;
   }
 
-  const registration = await navigator.serviceWorker.getRegistration(
-    import.meta.env.BASE_URL ?? undefined,
-  );
-  if (!registration) return;
-  const subscription = await registration.pushManager.getSubscription();
-  if (await subscription?.unsubscribe()) {
-    if (!loggingOut) await client.api.post("/push/unsubscribe");
+  //The old ?@ worker can still be around if moving to the new scope failed
+  let unsubscribed = false;
+  for (const legacy of [false, true]) {
+    const worker = await getPushWorker(client, legacy);
+    if (!worker) continue;
+    const subscription = await worker.pushManager.getSubscription();
+    if (await subscription?.unsubscribe()) unsubscribed = true;
+    await worker.unregister();
   }
+  if (unsubscribed && !loggingOut) await client.api.post("/push/unsubscribe");
 }

@@ -16,20 +16,21 @@ export function RenderTimestamp(props: { format: string; date: Dayjs }) {
   /**
    * Format a time string
    */
-  function format() {
+  function format(locale?: ILocale) {
+    const localized = locale ? props.date.locale(locale) : props.date;
     switch (props.format) {
       case "t":
-        return props.date.format("LT");
+        return localized.format("LT");
       case "T":
-        return props.date.format("LTS");
+        return localized.format("LTS");
       case "R":
-        return props.date.fromNow();
+        return localized.fromNow();
       case "D":
-        return props.date.format("LL");
+        return localized.format("LL");
       case "F":
-        return props.date.format("LLLL");
+        return localized.format("LLLL");
       default:
-        return props.date.format("LLL");
+        return localized.format("LLL");
     }
   }
 
@@ -39,12 +40,22 @@ export function RenderTimestamp(props: { format: string; date: Dayjs }) {
   // Update if relative time & day changes
   onMount(() => {
     if (props.format === "R")
-      createEffect(on(datePerDay, () => setValue(format())));
+      createEffect(on(datePerDay, () => setValue(format(timeLocale()[1]))));
   });
+
+  createEffect(
+    on(
+      () => timeLocale(),
+      (locale) => setValue(format(locale[1])),
+    ),
+  );
 
   return (
     <time
       class={Time()}
+      data-component="markdown"
+      data-part="timestamp"
+      data-format={props.format}
       use:floating={{
         tooltip: {
           placement: "top",

@@ -3,15 +3,15 @@
  */
 import "./sentry";
 
-import { JSX, onMount } from "solid-js";
+import { JSX, createEffect, on, onMount } from "solid-js";
 import { render } from "solid-js/web";
 
 import { attachDevtoolsOverlay } from "@solid-devtools/overlay";
 import { Navigate, Route, Router, useParams } from "@solidjs/router";
+import { PublicBot, PublicChannelInvite } from "@stoat/lib";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import "material-symbols";
 import "mdui/mdui.css";
-import { PublicBot, PublicChannelInvite } from "stoat.js";
 
 import FlowCheck from "@revolt/auth/src/flows/FlowCheck";
 import FlowConfirmReset from "@revolt/auth/src/flows/FlowConfirmReset";
@@ -115,6 +115,16 @@ function BotRedirect() {
   return <PWARedirect />;
 }
 
+/**
+ * Drop cached queries whenever the active client is replaced, so they no longer
+ * hold into old data.
+ */
+function QueryCacheReset(props: { client: QueryClient }) {
+  const client = useClient();
+  createEffect(on(client, () => props.client.clear(), { defer: true }));
+  return null;
+}
+
 function MountContext(props: { children?: JSX.Element }) {
   const client = new QueryClient();
 
@@ -122,11 +132,11 @@ function MountContext(props: { children?: JSX.Element }) {
     <StateContext>
       <KeybindContext>
         <ModalContext>
-          <ClientContext>
-            <LoadTheme />
+          <ClientContext preLoad={<LoadTheme />}>
             <SoundContext>
               <VoiceContext>
                 <QueryClientProvider client={client}>
+                  <QueryCacheReset client={client} />
                   {props.children}
                   <ModalRenderer />
                   <FloatingManager />
@@ -176,23 +186,41 @@ const routes = () => (
 
 const snackbarCtrl = new SnackbarController();
 
-render(
-  () => (
-    <DeviceContext>
-      <I18nProvider>
-        <SnackbarProvider controller={snackbarCtrl}>
-          <Router>
-            <Route path="/i/:host" component={InstanceContext}>
-              {routes()}
-            </Route>
-            <Route path="/" component={InstanceContext}>
-              {routes()}
-            </Route>
-          </Router>
-          {/* <ReportBug /> */}
-        </SnackbarProvider>
-      </I18nProvider>
-    </DeviceContext>
-  ),
-  document.getElementById("root") as HTMLElement,
-);
+/**
+ * Move into top window if the client was loaded inside itself
+ */
+function escapeSelfEmbed() {
+  if (window.self === window.top) return false;
+
+  try {
+    // reading a cross-origin parent's location throws, leave those embeds be
+    if (window.top!.location.origin !== window.location.origin) return false;
+  } catch {
+    return false;
+  }
+
+  window.top!.location.href = window.location.href;
+  return true;
+}
+
+if (!escapeSelfEmbed())
+  render(
+    () => (
+      <DeviceContext>
+        <I18nProvider>
+          <SnackbarProvider controller={snackbarCtrl}>
+            <Router>
+              <Route path="/i/:host" component={InstanceContext}>
+                {routes()}
+              </Route>
+              <Route path="/" component={InstanceContext}>
+                {routes()}
+              </Route>
+            </Router>
+            {/* <ReportBug /> */}
+          </SnackbarProvider>
+        </I18nProvider>
+      </DeviceContext>
+    ),
+    document.getElementById("root") as HTMLElement,
+  );

@@ -84,7 +84,7 @@ export default {
   DEV_PROXY_URL: useSameOrigin
     ? `${window.location.origin}/january`
     : getEnv("VITE_DEV_PROXY_URL"),
-  /** Gifbox server override for development */
+  /** Gifbox server origin override for development */
   DEV_GIFBOX_URL: useSameOrigin
     ? `${window.location.origin}/gifbox`
     : getEnv("VITE_DEV_GIFBOX_URL"),
@@ -97,6 +97,10 @@ export default {
   KLIPY_API_KEY:
     getEnv("VITE_KLIPY_API_KEY") ??
     "qmoK3qkc7wWb4c3r3aNHd5Gs14O4yzuMEp53YVhvkxENcaceljH6VBNkd3dRldQl",
+  /**
+   * Gifbox API key for self-hosted instances
+   */
+  GIFBOX_API_KEY: getEnv("VITE_GIFBOX_API_KEY"),
   /**
    * RNNoise worklet CDN host location. Defaults to blank, which uses the url provided by the livekit-rnnoise-processor package.
    */

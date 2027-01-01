@@ -1,7 +1,7 @@
 import { Component, JSX, Match, Show, Switch, createMemo } from "solid-js";
 import { styled } from "styled-system/jsx";
 
-import { Channel, Server as ServerI } from "stoat.js";
+import { Channel, Server as ServerI } from "@stoat/lib";
 import { css } from "styled-system/css";
 
 import {
@@ -69,7 +69,7 @@ export const Sidebar = (props: {
       <Show when={isMobile() && sidebarOpen()}>
         <div class={scrim} onClick={closeSidebar} />
       </Show>
-      <div class={wrapperClass()}>
+      <div class={wrapperClass()} data-component="app" data-part="sidebar">
         {/* Close chevron button — mobile only, sticks out at the right edge */}
         <Show when={isMobile() && sidebarOpen()}>
           <button

@@ -6,7 +6,10 @@ import {
   createSignal,
   on,
   onCleanup,
+  untrack,
 } from "solid-js";
+
+import { addLongPressListener } from "./longPress";
 
 type Props = JSX.Directives["floating"] & object;
 
@@ -25,10 +28,19 @@ export { floatingElements };
 
 /**
  * Register a new floating element
+ * Must be called inside a reactive owner, it is tracked until disposed
  * @param element element
  */
 export function registerFloatingElement(element: FloatingElement) {
-  setFloatingElements((elements) => [...elements, element]);
+  createEffect(() => {
+    if (!element.show()) return;
+
+    untrack(() => {
+      if (!floatingElements().includes(element)) {
+        setFloatingElements((elements) => [...elements, element]);
+      }
+    });
+  });
 }
 
 /**
@@ -36,9 +48,26 @@ export function registerFloatingElement(element: FloatingElement) {
  * @param element DOM Element
  */
 export function unregisterFloatingElement(element: HTMLElement) {
+  if (!untrack(floatingElements).some((entry) => entry.element === element)) {
+    return;
+  }
+
+  const removed: FloatingElement[] = [];
   setFloatingElements((elements) =>
-    elements.filter((entry) => entry.element !== element),
+    elements.filter((entry) => {
+      if (entry.element !== element) return true;
+      removed.push(entry);
+      return false;
+    }),
   );
+
+  // SolidJS <For> can keep stale snapshots of this list, so empty it out to make sure it no longer pins the detached elements
+  for (const entry of removed) {
+    entry.config = () => ({}) as Props;
+    entry.show = () => undefined;
+    entry.hide = () => {};
+    entry.element = null!;
+  }
 }
 
 /**
@@ -69,7 +98,11 @@ export function floating(element: HTMLElement, accessor: Accessor<Props>) {
   /**
    * Trigger a floating element
    */
-  function trigger(target: keyof Props, desiredState?: boolean) {
+  function trigger(
+    target: keyof Props,
+    desiredState?: boolean,
+    pointerType?: string,
+  ) {
     const current = show();
     const config = accessor();
 
@@ -97,13 +130,18 @@ export function floating(element: HTMLElement, accessor: Accessor<Props>) {
     }
 
     if (target === "contextMenu" && config.contextMenu) {
+      const state = {
+        contextMenu: config.contextMenu,
+        contextMenuPointerType: pointerType,
+      };
+
       if (current?.contextMenu) {
         setShow(undefined);
       } else if (!current) {
-        setShow({ contextMenu: config.contextMenu });
+        setShow(state);
       } else {
         setShow(undefined);
-        setShow({ contextMenu: config.contextMenu });
+        setShow(state);
       }
     }
   }
@@ -124,33 +162,65 @@ export function floating(element: HTMLElement, accessor: Accessor<Props>) {
     event.stopPropagation();
     event.stopImmediatePropagation();
 
-    trigger("contextMenu");
-  }
-
-  let isTouching = false,
-    tTmr: NodeJS.Timeout | undefined;
-
-  /**
-   * Handle mouse entering
-   */
-  function onMouseEnter() {
-    if (!isTouching) trigger("tooltip", true);
+    trigger(
+      "contextMenu",
+      undefined,
+      event instanceof PointerEvent ? event.pointerType : undefined,
+    );
   }
 
   /**
-   * Handle mouse leaving
+   * Handle pointer entering
+   *
+   * Touch is ignored, iOS sends a compatibility mouseenter after a tap
+   * that never gets a matching mouseleave, leaving the tooltip stuck open
    */
-  function onMouseLeave() {
+  function onPointerEnter(event: PointerEvent) {
+    if (event.pointerType !== "touch") trigger("tooltip", true);
+  }
+
+  /**
+   * Handle pointer leaving
+   */
+  function onPointerLeave(event: PointerEvent) {
+    // Touch leaves on lift, long press tooltips stay until the next tap instead
+    if (event.pointerType !== "touch") trigger("tooltip", false);
+  }
+
+  let touchActive = false;
+
+  function onTouchDown(event: PointerEvent) {
+    if (event.pointerType === "touch") touchActive = true;
+  }
+
+  function onTouchEnd() {
+    touchActive = false;
+  }
+
+  /**
+   * Show the tooltip from a long press and hide it on the next tap anywhere
+   */
+  function showFromLongPress() {
+    trigger("tooltip", true);
+    document.addEventListener("pointerdown", dismissLongPress, true);
+  }
+
+  function dismissLongPress() {
     trigger("tooltip", false);
+    document.removeEventListener("pointerdown", dismissLongPress, true);
   }
 
-  function onTouch() {
-    isTouching = true;
-    clearTimeout(tTmr);
-    tTmr = setTimeout(() => {
-      isTouching = false;
-      tTmr = undefined;
-    }, 100);
+  /**
+   * Android fires a native contextmenu on long press, keep it from reaching the parent
+   */
+  function onTouchContextMenu(event: Event) {
+    const fromTouch =
+      touchActive || (event as PointerEvent).pointerType === "touch";
+    if (!fromTouch) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    showFromLongPress();
   }
 
   createEffect(
@@ -178,16 +248,31 @@ export function floating(element: HTMLElement, accessor: Accessor<Props>) {
               ? tooltip.content
               : tooltip!.aria!;
 
-          // Only attach hover-triggered tooltips on devices that support hover.
-          // On touch-only devices (hover: none) mouseenter fires on tap but
-          // mouseleave never fires, leaving the tooltip permanently visible.
-          if (!window.matchMedia("(hover: none)").matches) {
-            element.addEventListener("mouseenter", onMouseEnter);
-            element.addEventListener("mouseleave", onMouseLeave);
+          element.addEventListener("pointerenter", onPointerEnter);
+          element.addEventListener("pointerleave", onPointerLeave);
+
+          onCleanup(() => {
+            element.removeEventListener("pointerenter", onPointerEnter);
+            element.removeEventListener("pointerleave", onPointerLeave);
+          });
+
+          if (tooltip.longPress) {
+            element.addEventListener("pointerdown", onTouchDown);
+            element.addEventListener("pointerup", onTouchEnd);
+            element.addEventListener("pointercancel", onTouchEnd);
+            element.addEventListener("contextmenu", onTouchContextMenu);
+            onCleanup(addLongPressListener(element, showFromLongPress));
 
             onCleanup(() => {
-              element.removeEventListener("mouseenter", onMouseEnter);
-              element.removeEventListener("mouseleave", onMouseLeave);
+              element.removeEventListener("pointerdown", onTouchDown);
+              element.removeEventListener("pointerup", onTouchEnd);
+              element.removeEventListener("pointercancel", onTouchEnd);
+              element.removeEventListener("contextmenu", onTouchContextMenu);
+              document.removeEventListener(
+                "pointerdown",
+                dismissLongPress,
+                true,
+              );
             });
           }
         }
@@ -200,28 +285,15 @@ export function floating(element: HTMLElement, accessor: Accessor<Props>) {
       () => accessor().contextMenu,
       (contextMenu) => {
         if (contextMenu) {
-          if (
-            (accessor().contextMenuHandler ?? "contextmenu") ===
-              "contextmenu" &&
-            isIOSTouch
-          ) {
-            element.addEventListener("long-press", onContextMenu);
-          } else {
-            element.addEventListener(
-              accessor().contextMenuHandler ?? "contextmenu",
-              onContextMenu,
-            );
-          }
+          const handler = accessor().contextMenuHandler ?? "contextmenu";
 
-          onCleanup(() => {
-            if (isIOSTouch) {
-              element.removeEventListener("long-press", onContextMenu);
-            }
-            element.removeEventListener(
-              accessor().contextMenuHandler ?? "contextmenu",
-              onContextMenu,
-            );
-          });
+          element.addEventListener(handler, onContextMenu);
+          onCleanup(() => element.removeEventListener(handler, onContextMenu));
+
+          // iOS Safari never fires contextmenu for touch, so emulate it with a long press
+          if (handler === "contextmenu" && isIOSTouch) {
+            onCleanup(addLongPressListener(element, onContextMenu));
+          }
         }
       },
     ),

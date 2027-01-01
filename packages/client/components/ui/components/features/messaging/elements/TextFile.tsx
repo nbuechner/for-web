@@ -1,7 +1,7 @@
 import { Match, Switch, createSignal, onMount } from "solid-js";
 
 import { Trans } from "@lingui/solid/macro";
-import { File } from "stoat.js";
+import { File } from "@stoat/lib";
 import { styled } from "styled-system/jsx";
 
 import { Button, CircularProgress } from "@revolt/ui/components/design";
@@ -24,6 +24,12 @@ const Container = styled("pre", {
     overflow: "auto",
     scrollbarWidth: "thin",
     flexDirection: "column",
+    maxHeight: "120px",
+    whiteSpace: "pre-wrap",
+
+    "& code": {
+      overflowWrap: "anywhere",
+    },
   },
 });
 

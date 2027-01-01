@@ -1,6 +1,6 @@
 import { Match, Show, Switch } from "solid-js";
 
-import { File, ImageEmbed, Message, VideoEmbed } from "stoat.js";
+import { File, ImageEmbed, Message, VideoEmbed } from "@stoat/lib";
 import { css } from "styled-system/css";
 import { styled } from "styled-system/jsx";
 
@@ -19,8 +19,30 @@ export const AttachmentContainer = styled(Column, {
   base: {
     padding: "var(--gap-md)",
     borderRadius: "var(--borderRadius-md)",
-    color: "var(--md-sys-color-inverse-on-surface)",
-    background: "var(--md-sys-color-inverse-surface)",
+    color:
+      "var(--attachment-foreground, var(--md-sys-color-on-secondary-container))",
+    background:
+      "var(--attachment-background, var(--md-sys-color-secondary-container))",
+    alignSelf: "start",
+    width: "var(--attachment-width, 420px)",
+    maxWidth: "100%",
+    overflow: "hidden",
+
+    "& audio": {
+      width: "100%",
+    },
+  },
+  variants: {
+    dynamic: {
+      grow: {
+        width: "auto",
+        minWidth: "min(420px, 100%)",
+      },
+      shrink: {
+        width: "auto",
+        maxWidth: "min(420px, 100%)",
+      },
+    },
   },
 });
 
@@ -89,36 +111,40 @@ export function Attachment(props: { file: File; message?: Message }) {
         </SizedContent>
       </Match>
       <Match when={props.file.metadata.type === "Audio"}>
-        <AttachmentContainer>
+        <AttachmentContainer data-component="message" data-part="attachment">
           <FileInfo file={props.file} />
-          <SizedContent width={360} height={48}>
-            <audio
-              controls
-              src={props.file.originalUrl}
-              use:floating={{
-                contextMenu: () => (
-                  <MessageContextMenu
-                    message={props.message}
-                    reactPicker={reactPicker}
-                    file={props.file}
-                  />
-                ),
-              }}
-            />
-          </SizedContent>
+          <audio
+            controls
+            src={props.file.originalUrl}
+            use:floating={{
+              contextMenu: () => (
+                <MessageContextMenu
+                  message={props.message}
+                  reactPicker={reactPicker}
+                  file={props.file}
+                />
+              ),
+            }}
+          />
         </AttachmentContainer>
       </Match>
       <Match when={props.file.metadata.type === "File"}>
-        <AttachmentContainer>
+        <AttachmentContainer
+          data-component="message"
+          data-part="attachment"
+          dynamic="shrink"
+        >
           <FileInfo file={props.file} />
         </AttachmentContainer>
       </Match>
       <Match when={props.file.metadata.type === "Text"}>
-        <AttachmentContainer>
+        <AttachmentContainer
+          data-component="message"
+          data-part="attachment"
+          dynamic="grow"
+        >
           <FileInfo file={props.file} />
-          <SizedContent width={480} height={120}>
-            <TextFile file={props.file} />
-          </SizedContent>
+          <TextFile file={props.file} />
         </AttachmentContainer>
       </Match>
     </Switch>
